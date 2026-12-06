@@ -5,6 +5,10 @@ import { web } from '@e2e-dev/web';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { htmlReporter } from '@e2e-dev/html-reporter';
 import { structuredQaReporter } from './reporters/structured-qa-reporter.ts';
+import {
+  PRAY_HAPPINESS_ERROR_PATTERN,
+  PRAY_HAPPINESS_FEATURES,
+} from './feature-catalog.ts';
 
 const docsDir = path.resolve(import.meta.dirname, '../docs');
 const externalSpec = fs.readFileSync(
@@ -25,7 +29,14 @@ function createGeminiModel() {
 }
 
 export default {
-  reporters: ['list', htmlReporter(), structuredQaReporter()],
+  reporters: [
+    'list',
+    htmlReporter(),
+    structuredQaReporter({
+      features: PRAY_HAPPINESS_FEATURES,
+      errorOutputPattern: PRAY_HAPPINESS_ERROR_PATTERN,
+    }),
+  ],
   agents: {
     default: {
       model: createGeminiModel(),

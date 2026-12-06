@@ -3,107 +3,23 @@ import type { FinishedRun, Reporter } from 'e2e';
 import { generateText } from 'ai';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 
-interface FeatureDefinition {
+export interface FeatureDefinition {
   id: string;
   name: string;
-  scopeDescription: string;
-  matchers: RegExp[];
+  scopeDescription?: string;
+  matchers: readonly RegExp[];
 }
 
-const FEATURE_CATALOG: FeatureDefinition[] = [
-  {
-    id: 'F-01',
-    name: '認証・ログイン（正常系）',
-    scopeDescription: 'デモ認証情報によるログインとダッシュボード遷移',
-    matchers: [
-      /自動入力する|login-submit|ログイン.*button|navigated to http:\/\/[^/]+\/$/i,
-    ],
-  },
-  {
-    id: 'F-02',
-    name: '認証・ログイン（異常系・バリデーション）',
-    scopeDescription: '未入力や誤った認証情報でのエラー表示',
-    matchers: [
-      /login-error|メールアドレスとパスワードを入力|正しくありません|invalid.*credential/i,
-    ],
-  },
-  {
-    id: 'F-03',
-    name: 'ログアウト・セッション解除',
-    scopeDescription: 'ログアウト操作とログイン画面へのリダイレクト',
-    matchers: [/ログアウト|logout-button/i],
-  },
-  {
-    id: 'F-04',
-    name: '選考ステータス集計カード',
-    scopeDescription: 'ステータス別件数表示とカードクリックによる絞り込み',
-    matchers: [/summary-(all|interested|applied|screening|interview|offer|rejected)/i],
-  },
-  {
-    id: 'F-05',
-    name: 'キーワード検索・絞り込み',
-    scopeDescription: 'キーワード検索・ステータス絞り込み・リファレンスチェック絞り込み',
-    matchers: [
-      /search-input|キーワード検索|status-filter|ステータス絞り込み|reference-filter|リファレンスチェック/i,
-    ],
-  },
-  {
-    id: 'F-06',
-    name: '並び替え（ソート）',
-    scopeDescription: '更新日順・面接官の印象順・次回予定日順・企業名順の並び替え',
-    matchers: [/sort-select|並び替え|面接官の印象が良い順|面接官の印象が低い順/i],
-  },
-  {
-    id: 'F-07',
-    name: 'ページネーション（5件表示）',
-    scopeDescription: 'ページ番号・前へ/次へによるページ切り替え',
-    matchers: [/pagination|前へ|次へ|ページ/i],
-  },
-  {
-    id: 'F-08',
-    name: '企業の新規登録・編集',
-    scopeDescription: '登録/編集モーダルの入力・必須バリデーション・保存',
-    matchers: [
-      /企業を登録|add-company-button|company-modal|edit-company-button|企業情報を編集|企業を新規登録|save-company-button/i,
-    ],
-  },
-  {
-    id: 'F-09',
-    name: '企業の削除（確認モーダル）',
-    scopeDescription: '削除確認モーダルの表示・キャンセル・削除確定',
-    matchers: [/delete-company-button|delete-modal|confirm-delete-button|企業を削除しますか/i],
-  },
-  {
-    id: 'F-10',
-    name: '即時更新 ＆ 条件付きビジネスルール',
-    scopeDescription: '一覧上のステータス/印象変更、終了時所感必須・リファレンス内定制約',
-    matchers: [
-      /status-select-|impression-select-|就活結果の所感の入力が必要|メンターコメントが1件以上必要/i,
-    ],
-  },
-  {
-    id: 'F-11',
-    name: '要再検討オファー警告 ＆ 内定辞退フロー',
-    scopeDescription: '低評価内定の警告バナー表示・内定一覧確認・辞退理由入力と辞退処理',
-    matchers: [
-      /risky-offer-banner|filter-risky-offers|内定一覧で確認|内定を辞退する|decline-offer/i,
-    ],
-  },
-  {
-    id: 'F-12',
-    name: 'メンターコメント機能',
-    scopeDescription: 'コメントパネル開閉・メンターコメント投稿・バリデーション・削除',
-    matchers: [
-      /メンターコメント|toggle-comments-|mentor-author|mentor-content|mentor-submit|delete-comment-/i,
-    ],
-  },
-  {
-    id: 'F-13',
-    name: 'デモデータ初期化',
-    scopeDescription: 'ヘッダーの「デモデータ初期化」ボタンによる初期状態復元',
-    matchers: [/デモデータ初期化|reset-data-button/i],
-  },
-];
+export interface StructuredQaReporterOptions {
+  /** 出力ファイルパス（省略時は <outputDir>/structured-qa-report.md） */
+  outputFile?: string;
+  /** アプリ固有の機能カタログ（省略時は機能別カバレッジ表をスキップし、汎用レポートのみ出力） */
+  features?: readonly FeatureDefinition[];
+  /** Output行のうち、エラーやアラートとして事実証拠に含めるパターン */
+  errorOutputPattern?: RegExp;
+}
+
+const DEFAULT_ERROR_OUTPUT_PATTERN = /\[エラー\]|\balert\b|\berror\b/i;
 
 interface ExtractedCase {
   id: string;
@@ -172,10 +88,14 @@ interface RawFinding {
   path?: string;
 }
 
-function classifyFeatures(corpus: string): string[] {
-  const matched = FEATURE_CATALOG.filter((f) =>
-    f.matchers.some((rx) => rx.test(corpus)),
-  ).map((f) => `${f.id} ${f.name}`);
+function classifyFeatures(
+  corpus: string,
+  features: readonly FeatureDefinition[],
+): string[] {
+  if (features.length === 0) return [];
+  const matched = features
+    .filter((f) => f.matchers.some((rx) => rx.test(corpus)))
+    .map((f) => `${f.id} ${f.name}`);
   return matched.length > 0 ? matched : ['その他 / 画面全般'];
 }
 
@@ -202,18 +122,27 @@ function extractOutputsFromStep(step: RawStep | undefined): string[] {
     outputs.push(`[到達URL] ${step.screen.location}`);
   }
   const meaningfulChanges = (step.screen?.changes ?? [])
-    .filter((c) => /alert|status|dialog|toast|added button|added text|removed|changed/i.test(c))
+    .filter((c) =>
+      /alert|status|dialog|toast|added button|added text|removed|changed/i.test(
+        c,
+      ),
+    )
     .slice(0, 8);
   for (const ch of meaningfulChanges) {
     outputs.push(`[画面変化] ${ch}`);
   }
   if (step.error?.message) {
-    outputs.push(`[エラー] ${step.error.code ?? 'ERROR'}: ${step.error.message}`);
+    outputs.push(
+      `[エラー] ${step.error.code ?? 'ERROR'}: ${step.error.message}`,
+    );
   }
   return outputs;
 }
 
-function extractCases(run: FinishedRun): {
+function extractCases(
+  run: FinishedRun,
+  features: readonly FeatureDefinition[],
+): {
   cases: ExtractedCase[];
   visitedUrls: string[];
   endedReason: string;
@@ -228,7 +157,9 @@ function extractCases(run: FinishedRun): {
   const results = Array.isArray(reportRun.results) ? reportRun.results : [];
   const firstResult = results[0];
   const attempt = firstResult?.attempts?.[firstResult.attempts.length - 1];
-  const attemptSteps: RawStep[] = Array.isArray(attempt?.steps) ? attempt.steps : [];
+  const attemptSteps: RawStep[] = Array.isArray(attempt?.steps)
+    ? attempt.steps
+    : [];
   const explore = reportRun.explore as
     | {
         goal?: string;
@@ -293,7 +224,7 @@ function extractCases(run: FinishedRun): {
         id: `TC-${idNum}`,
         anchor: `tc-${idNum}`,
         title: es.title,
-        features: classifyFeatures(corpus),
+        features: classifyFeatures(corpus, features),
         scope: es.instruction,
         status: stepFindings.length > 0 ? 'finding' : es.status,
         durationMs: es.durationMs ?? matchedAct?.durationMs ?? 0,
@@ -321,7 +252,7 @@ function extractCases(run: FinishedRun): {
         id: `TC-${idNum}`,
         anchor: `tc-${idNum}`,
         title: titlePath,
-        features: classifyFeatures(corpus),
+        features: classifyFeatures(corpus, features),
         scope: `スクリプトテスト: ${String(res.file ?? '')}`,
         status: String(res.status ?? 'unknown'),
         durationMs: Number(att?.durationMs ?? 0),
@@ -341,7 +272,7 @@ function extractCases(run: FinishedRun): {
   const modelName = String(
     reportRun.agents?.[agentName]?.model ??
       reportRun.model ??
-      'google.generative-ai/gemini-2.5-flash',
+      'unknown',
   );
   const goal = explore?.goal ?? '(スクリプトテスト実行)';
 
@@ -357,20 +288,21 @@ function extractCases(run: FinishedRun): {
   };
 }
 
-function buildFeatureCoverage(cases: ExtractedCase[]) {
-  return FEATURE_CATALOG.map((feature) => {
+function buildFeatureCoverage(
+  cases: ExtractedCase[],
+  features: readonly FeatureDefinition[],
+  errorOutputPattern: RegExp,
+) {
+  return features.map((feature) => {
     const matchedCases: ExtractedCase[] = [];
     const matchedEvidence: string[] = [];
 
     for (const tc of cases) {
-      // Input（実際のブラウザ操作）と、エラー/アラート系のOutputのみを証拠として厳密判定する
-      const actionLines = tc.inputs;
+      // Input（実際のブラウザ操作）と、エラー/アラート系のOutputのみを事実証拠として判定する
       const errorOrAlertOutputs = tc.outputs.filter((o) =>
-        /\[エラー\]|alert|login-error|所感の入力が必要|メンターコメントが1件以上必要/i.test(
-          o,
-        ),
+        errorOutputPattern.test(o),
       );
-      const candidates = [...actionLines, ...errorOrAlertOutputs];
+      const candidates = [...tc.inputs, ...errorOrAlertOutputs];
       const hits = candidates.filter((line) =>
         feature.matchers.some((rx) => rx.test(line)),
       );
@@ -477,52 +409,65 @@ function buildFallbackInsights(
 
   const lines: string[] = [
     '### 抽象化サマリー（何が事実として検証できたか / できていないか）',
-    `- 全 ${coverage.length} 機能区分のうち、**${verified.length} 機能で正常動作の証跡を確認**、**${issues.length} 機能で不具合/異常を検出**、**${unverified.length} 機能は未検証**です。`,
     `- 実行ステータス: \`${endedReason}\`（実行ケース数: ${cases.length}件）。`,
   ];
-  if (verified.length > 0) {
+
+  if (coverage.length > 0) {
     lines.push(
-      `- 検証できた主な領域: ${verified
-        .map(
-          (v) =>
-            `${v.feature.name}（${v.matchedCases
-              .map((tc) => `[${tc.id}](#${tc.anchor})`)
-              .join(', ')}）`,
-        )
-        .join(' / ')}`,
+      `- 全 ${coverage.length} 機能区分のうち、**${verified.length} 機能で正常動作の証跡を確認**、**${issues.length} 機能で不具合/異常を検出**、**${unverified.length} 機能は未検証**です。`,
     );
-  }
-  if (unverified.length > 0) {
-    lines.push(
-      `- 未検証のまま残った領域: ${unverified.map((u) => u.feature.name).join('、')}`,
-    );
+    if (verified.length > 0) {
+      lines.push(
+        `- 検証できた主な領域: ${verified
+          .map(
+            (v) =>
+              `${v.feature.name}（${v.matchedCases
+                .map((tc) => `[${tc.id}](#${tc.anchor})`)
+                .join(', ')}）`,
+          )
+          .join(' / ')}`,
+      );
+    }
+    if (unverified.length > 0) {
+      lines.push(
+        `- 未検証のまま残った領域: ${unverified.map((u) => u.feature.name).join('、')}`,
+      );
+    }
   }
 
   lines.push(
     '',
     '### 新たに学習できたこと・テストエンジニアが把握すべきこと',
-    `- **テストエンジニアが把握すべきこと**: 「バグ0件」であっても未検証の ${unverified.length} 機能は品質が保証されていません。特に条件付きビジネスルールや異常系は明示的に狙う必要があります。`,
   );
-  if (endedReason !== 'finished') {
-    lines.push(
-      `- **実行中断への注意**: 今回の探索は \`${endedReason}\` で終了しているため、計画された全ステップが回りきっていません。`,
-    );
-  }
   if (unverified.length > 0) {
     lines.push(
+      `- **テストエンジニアが把握すべきこと**: 未検証の ${unverified.length} 機能は今回の実行では確認されていません。`,
       `- **次に優先すべき検証**: ${unverified
         .slice(0, 3)
         .map((u) => `${u.feature.id} ${u.feature.name}`)
         .join(' / ')}`,
+    );
+  } else {
+    lines.push(
+      '- **テストエンジニアが把握すべきこと**: 各ケースの Input / Output ログを確認し、仕様上の期待結果と照らし合わせてください。',
+    );
+  }
+  if (endedReason !== 'finished') {
+    lines.push(
+      `- **実行中断への注意**: 今回の探索は \`${endedReason}\` で終了しているため、計画された全ステップが回りきっていません。`,
     );
   }
 
   return lines.join('\n');
 }
 
-export function structuredQaReporter(options?: {
-  outputFile?: string;
-}): Reporter {
+export function structuredQaReporter(
+  options: StructuredQaReporterOptions = {},
+): Reporter {
+  const features = options.features ?? [];
+  const errorOutputPattern =
+    options.errorOutputPattern ?? DEFAULT_ERROR_OUTPUT_PATTERN;
+
   return {
     name: 'structured-qa',
     async reportFiles(run, signal) {
@@ -535,9 +480,13 @@ export function structuredQaReporter(options?: {
         goal,
         allFindings,
         appErrors,
-      } = extractCases(run);
+      } = extractCases(run, features);
 
-      const coverage = buildFeatureCoverage(cases);
+      const coverage = buildFeatureCoverage(
+        cases,
+        features,
+        errorOutputPattern,
+      );
       const verifiedCount = coverage.filter(
         (c) => c.status === 'verified' || c.status === 'issue',
       ).length;
@@ -572,10 +521,11 @@ export function structuredQaReporter(options?: {
       const insightsSection =
         llmInsights ?? buildFallbackInsights(coverage, cases, endedReason);
 
+      let sectionNumber = 1;
       const lines: string[] = [
         '# 構造化QA検証レポート（事実ベース）',
         '',
-        '## 1. 実行概要（Fact Summary）',
+        `## ${sectionNumber++}. 実行概要（Fact Summary）`,
         '',
         '| 項目 | 値 |',
         '| --- | --- |',
@@ -585,52 +535,67 @@ export function structuredQaReporter(options?: {
         `| 探索ゴール / 対象 | ${goal} |`,
         `| 全体ステータス | \`${run.status}\`（終了理由: \`${endedReason}\`） |`,
         `| 実行ケース数 | ${cases.length} 件 |`,
-        `| 機能カバレッジ（事実ベース） | **${verifiedCount} / ${coverage.length} 機能** |`,
+        ...(coverage.length > 0
+          ? [
+              `| 機能カバレッジ（事実ベース） | **${verifiedCount} / ${coverage.length} 機能** |`,
+            ]
+          : []),
         `| 発見された不具合（Findings） | ${allFindings.length} 件 |`,
         `| 実際に到達したURL | ${visitedUrls.length > 0 ? visitedUrls.map((u) => `\`${u}\``).join(', ') : 'なし'} |`,
         '',
         '---',
         '',
-        '## 2. 抽象化サマリー ＆ テストエンジニア向け知見',
+        `## ${sectionNumber++}. 抽象化サマリー ＆ テストエンジニア向け知見`,
         '',
         insightsSection,
         '',
-        '---',
-        '',
-        '## 3. 機能別カバレッジ表（検証できたこと / できていないこと）',
-        '',
-        '> 判定はAIの自己申告ではなく、ブラウザ上で実際に記録された操作（Input）および画面変化（Output）のログを根拠としています。',
-        '',
-        '| 機能ID | フィーチャー | 判定 | 参照ケース | 実行ログ上の事実（抜粋） |',
-        '| --- | --- | --- | --- | --- |',
       ];
 
-      for (const row of coverage) {
-        const badge =
-          row.status === 'verified'
-            ? '✅ 検証済み'
-            : row.status === 'issue'
-              ? '⚠️ 不具合検出'
-              : '⬜ 未検証';
-        const refs =
-          row.matchedCases.length > 0
-            ? row.matchedCases
-                .map((tc) => `[${tc.id}](#${tc.anchor})`)
-                .join(', ')
-            : '-';
-        const evidence =
-          row.evidenceSnippets.length > 0
-            ? row.evidenceSnippets
-                .map((s) => s.replace(/\|/g, '\\|').slice(0, 60))
-                .join(' / ')
-            : '（今回の実行ログに該当操作なし）';
+      if (coverage.length > 0) {
         lines.push(
-          `| ${row.feature.id} | ${row.feature.name} | ${badge} | ${refs} | ${evidence} |`,
+          '---',
+          '',
+          `## ${sectionNumber++}. 機能別カバレッジ表（検証できたこと / できていないこと）`,
+          '',
+          '> 判定はAIの自己申告ではなく、ブラウザ上で実際に記録された操作（Input）およびエラー/アラート出力（Output）のログを根拠としています。',
+          '',
+          '| 機能ID | フィーチャー | 判定 | 参照ケース | 実行ログ上の事実（抜粋） |',
+          '| --- | --- | --- | --- | --- |',
         );
+
+        for (const row of coverage) {
+          const badge =
+            row.status === 'verified'
+              ? '✅ 検証済み'
+              : row.status === 'issue'
+                ? '⚠️ 不具合検出'
+                : '⬜ 未検証';
+          const refs =
+            row.matchedCases.length > 0
+              ? row.matchedCases
+                  .map((tc) => `[${tc.id}](#${tc.anchor})`)
+                  .join(', ')
+              : '-';
+          const evidence =
+            row.evidenceSnippets.length > 0
+              ? row.evidenceSnippets
+                  .map((s) => s.replace(/\|/g, '\\|').slice(0, 60))
+                  .join(' / ')
+              : '（今回の実行ログに該当操作なし）';
+          lines.push(
+            `| ${row.feature.id} | ${row.feature.name} | ${badge} | ${refs} | ${evidence} |`,
+          );
+        }
+        lines.push('');
       }
 
       if (allFindings.length > 0) {
-        lines.push('', '---', '', '## 4. 発見された不具合一覧（Findings）', '');
+        lines.push(
+          '---',
+          '',
+          `## ${sectionNumber++}. 発見された不具合一覧（Findings）`,
+          '',
+        );
         allFindings.forEach((f, idx) => {
           const stepRef = f.step
             ? `[TC-${String(f.step).padStart(2, '0')}](#tc-${String(f.step).padStart(2, '0')})`
@@ -649,10 +614,9 @@ export function structuredQaReporter(options?: {
       }
 
       lines.push(
-        '',
         '---',
         '',
-        `## ${allFindings.length > 0 ? '5' : '4'}. テストケース詳細（具体：Input / Output / 証跡）`,
+        `## ${sectionNumber++}. テストケース詳細（具体：Input / Output / 証跡）`,
         '',
       );
 
@@ -671,7 +635,9 @@ export function structuredQaReporter(options?: {
             `<a id="${tc.anchor}"></a>`,
             `### ${tc.id}: ${tc.title}（${statusLabel} / ${(tc.durationMs / 1000).toFixed(2)}s）`,
             '',
-            `- **対象フィーチャー**: ${tc.features.join(' / ')}`,
+            ...(tc.features.length > 0
+              ? [`- **対象フィーチャー**: ${tc.features.join(' / ')}`]
+              : []),
             `- **狙い・カバレッジ範囲**: ${tc.scope}`,
             `- **最終到達URL**: ${tc.location ? `\`${tc.location}\`` : '-'}`,
             '',
@@ -705,7 +671,11 @@ export function structuredQaReporter(options?: {
           }
 
           if (tc.summary) {
-            lines.push('', '#### 実行メモ（エージェント要約）', `> ${tc.summary}`);
+            lines.push(
+              '',
+              '#### 実行メモ（エージェント要約）',
+              `> ${tc.summary}`,
+            );
           }
           lines.push('');
         }
@@ -723,7 +693,7 @@ export function structuredQaReporter(options?: {
       }
 
       const targetPath =
-        options?.outputFile ??
+        options.outputFile ??
         path.join(run.outputDir, 'structured-qa-report.md');
 
       return [
@@ -731,7 +701,10 @@ export function structuredQaReporter(options?: {
           path: targetPath,
           content: lines.join('\n'),
           label: 'QA Report',
-          note: `(${verifiedCount}/${coverage.length} features covered)`,
+          note:
+            coverage.length > 0
+              ? `(${verifiedCount}/${coverage.length} features covered)`
+              : `(${cases.length} cases)`,
         },
       ];
     },
